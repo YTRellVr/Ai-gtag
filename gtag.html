@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Monke Forest VR - Multiplayer, Mirror & Desktop Controls</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body { overflow: hidden; background: #1a2e1a; font-family: system-ui, -apple-system, sans-serif; color: #fff; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+
+    #hud {
+      position: fixed; top: 14px; left: 14px; right: 14px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10; gap: 12px; flex-wrap: wrap;
+    }
+    .panel {
+      background: rgba(15, 25, 15, 0.84); border: 2px solid rgba(110, 210, 110, 0.45);
+      border-radius: 12px; padding: 12px 16px;
+      max-width: 400px; pointer-events: auto;
+    }
+    h1 { font-size: 1.05rem; color: #7cfc7c; margin-bottom: 4px; }
+    p { font-size: 0.82rem; color: #d5ebd5; line-height: 1.35; }
+    #vr-status { margin-top: 6px; font-size: 0.78rem; color: #ffd166; }
+
+    .mp-row {
+      display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap;
+    }
+    .mp-input {
+      background: rgba(0,0,0,0.45); border: 1px solid #58a658; border-radius: 8px;
+      color: #fff; padding: 6px 10px; font-size: 0.82rem; width: 115px;
+      text-transform: uppercase; font-weight: 700; user-select: text; -webkit-user-select: text;
+    }
+    .btn {
+      pointer-events: auto; background: #2ecc71; color: #081c0c;
+      border: none; border-radius: 8px; padding: 7px 12px;
+      font-size: 0.82rem; font-weight: 800; cursor: pointer;
+      transition: transform 0.12s, background 0.12s;
+    }
+    .btn:hover { background: #45e086; }
+    .btn-alt { background: #3498db; color: #fff; }
+    .btn-alt:hover { background: #4aa8e8; }
+    #mp-status { margin-top: 6px; font-size: 0.78rem; color: #7ce8ff; }
+
+    #vr-btn {
+      pointer-events: auto; background: #2ecc71; color: #081c0c;
+      border: none; border-radius: 12px; padding: 14px 22px;
+      font-size: 1rem; font-weight: 800; cursor: pointer;
+      box-shadow: 0 4px 16px rgba(46, 204, 113, 0.4);
+    }
+    #vr-btn:disabled { background: #556b55; color: #aaa; cursor: not-allowed; box-shadow: none; }
+
+    #crosshair {
+      position: fixed; top: 50%; left: 50%; width: 8px; height: 8px;
+      margin: -4px 0 0 -4px; border-radius: 50%;
+      background: rgba(124, 252, 124, 0.7); border: 1px solid rgba(0,0,0,0.6);
+      pointer-events: none; z-index: 9;
+    }
+
+    .joy-zone {
+      position: fixed; bottom: 26px; width: 126px; height: 126px;
+      border-radius: 50%; background: rgba(255, 255, 255, 0.1);
+      border: 2px solid rgba(124, 252, 124, 0.45);
+      touch-action: none; z-index: 15;
+    }
+    #joy-left { left: 24px; }
+    #joy-right { right: 24px; }
+    .joy-knob {
+      position: absolute; top: 50%; left: 50%;
+      width: 50px; height: 50px; margin: -25px 0 0 -25px;
+      border-radius: 50%; background: rgba(124, 252, 124, 0.85);
+      box-shadow: 0 4px 10px rgba(0,0,0,0.4); pointer-events: none;
+    }
+    .joy-label {
+      position: absolute; bottom: -21px; width: 100%; text-align: center;
+      font-size: 0.72rem; font-weight: 700; color: #a8e6a8;
+    }
+  </style>
+</head>
+<body>
+  <div id="crosshair"></div>
+  <div id="hud">
+    <div class="panel">
+      <h1>MONKE FOREST VR — MULTIPLAYER</h1>
+      <p><strong>Desktop (PC):</strong> Click canvas to lock mouse look • <strong>WASD / Arrows</strong> move (arm-run) • <strong>Space</strong> jump • <strong>L-Click / R-Click</strong> (or <strong>Q / E</strong>) slap left/right arms • <strong>R</strong> reset spawn.<br>
+         <strong>VR:</strong> Swing controllers to push &amp; climb; thumbsticks snap-turn.</p>
+      <div class="mp-row">
+        <input id="room-input" class="mp-input" maxlength="10" value="FOREST1" placeholder="ROOM CODE" />
+        <button id="join-btn" class="btn btn-alt">JOIN ROOM</button>
+        <button id="bots-btn" class="btn">BOTS: ON</button>
+      </div>
+      <div id="mp-status">Connecting to multiplayer room...</div>
+      <div id="vr-status">Checking WebXR headset...</div>
+    </div>
+    <button id="vr-btn">ENTER VR</button>
+  </div>
+
+  <div id="joy-left" class="joy-zone">
+    <div class="joy-knob" id="knob-left"></div>
+    <div class="joy-label">LEFT ARM</div>
+  </div>
+  <div id="joy-right" class="joy-zone">
+    <div class="joy-knob" id="knob-right"></div>
+    <div class="joy-label">RIGHT ARM</div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://jsdelivr.net",
+        "peerjs": "https://esm.sh"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { Peer } from 'peerjs';
+
+    // --- PROCEDURAL TEXTURES ---
+    function createNoiseTexture(baseHex, accentHex, scale = 8, lines = false) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256; canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, 256, 256);
+
+      for (let i = 0; i < 1800; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? accentHex : 'rgba(0,0,0,0.12)';
+        const x = Math.random() * 256;
+        const y = Math.random() * 256;
+        const w = lines ? 2 + Math.random() * 3 : 3 + Math.random() * 6;
+        const h = lines ? 18 + Math.random() * 40 : 3 + Math.random() * 6;
+        ctx.fillRect(x, y, w, h);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(scale, scale);
+      return tex;
+    }
+
+    const grassTex = createNoiseTexture('#2d5a27', '#3f7a37', 24, false);
+    const barkTex = createNoiseTexture('#4a321f', '#2e1d10', 4, true);
+    const woodTex = createNoiseTexture('#8c5a32', '#6b4222', 2, true);
+    const rockTex = createNoiseTexture('#63696e', '#484d52', 3, false);
+    // Neutral grayscale fur texture so material.color tints cleanly to any fur color
+    const furTex = createNoiseTexture('#e0e0e0', '#b5b5b5', 2, true);
+
+    // --- WEB AUDIO SOUND SYNTHESIZER ---
+    let audioCtx = null;
+    function playImpactSound(intensity, surfaceType = 'wood') {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+
+      const vol = Math.min(0.45, Math.max(0.06, intensity * 0.08));
+      const baseFreq = surfaceType === 'grass' ? 95 : surfaceType === 'rock' ? 185 : surfaceType === 'button' ? 420 : 135;
+
+      osc.type = surfaceType === 'rock' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(baseFreq + Math.random() * 25, now);
+      osc.frequency.exponentialRampToValueAtTime(surfaceType === 'button' ? 210 : 35, now + 0.11);
+
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    }
+
+    // --- SCENE, CAMERA & RENDERER ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.FogExp2(0x87ceeb, 0.011);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 250);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 1.45, 8);
+    playerRig.add(camera);
+    scene.add(playerRig);
+
+    const hemiLight = new THREE.HemisphereLight(0xdff5ff, 0x2d4c1e, 0.95);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff4d6, 1.3);
+    sunLight.position.set(25, 45, 20);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 1;
+    sunLight.shadow.camera.far = 120;
+    const d = 35;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // --- COLLIDABLE WORLD GEOMETRY ---
+    const colliders = [];
+
+    function addStaticBox(w, h, d, x, y, z, material, surfaceType = 'wood', rotY = 0) {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = rotY;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+
+      mesh.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(mesh);
+      colliders.push({ box, type: surfaceType, mesh });
+      return mesh;
+    }
+
+    const groundMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.9 });
+    const barkMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.95 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.8 });
+    const rockMat = new THREE.MeshStandardMaterial({ map: rockTex, roughness: 0.85 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x266b26, roughness: 0.9 });
+
+    // Forest Floor & Canyon Walls
+    addStaticBox(90, 2, 90, 0, -1, 0, groundMat, 'grass');
+    addStaticBox(90, 18, 3, 0, 8, -45, rockMat, 'rock');
+    addStaticBox(90, 18, 3, 0, 8, 45, rockMat, 'rock');
+    addStaticBox(3, 18, 90, -45, 8, 0, rockMat, 'rock');
+    addStaticBox(3, 18, 90, 45, 8, 0, rockMat, 'rock');
+// --- WEBXR-COMPATIBLE REAL-TIME PLANAR MIRROR (V7 ARCHITECTURE) ---
+const mirrorGroup = new THREE.Group();
+mirrorGroup.position.set(-4.8, 1.75, 5.2);
+mirrorGroup.rotation.y = 0.55;
+scene.add(mirrorGroup);
+const frameBack = new THREE.Mesh(new THREE.BoxGeometry(3.5, 3.3, 0.25), woodMat);
+frameBack.position.z = -0.14;
+frameBack.castShadow = true;
+frameBack.receiveShadow = true;
+mirrorGroup.add(frameBack);
+const frameTop = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.22, 0.34), barkMat);
+frameTop.position.y = 1.65;
+const frameBot = frameTop.clone();
+frameBot.position.y = -1.65;
+const frameLeft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.5, 0.34), barkMat);
+frameLeft.position.x = -1.7;
+const frameRight = frameLeft.clone();
+frameRight.position.x = 1.7;
+mirrorGroup.add(frameTop, frameBot, frameLeft, frameRight);
+mirrorGroup.updateMatrixWorld(true);
+const mirrorColliderBox = new THREE.Box3().setFromObject(frameBack);
+colliders.push({ box: mirrorColliderBox, type: 'wood', mesh: frameBack });
+const MIRROR_W = 3.2;
+const MIRROR_H = 3.1;
+const mirrorRT = new THREE.WebGLRenderTarget(1024, 1024, {
+minFilter: THREE.LinearFilter,
+magFilter: THREE.LinearFilter,
+type: THREE.UnsignedByteType
+});
+const mirrorPlaneGeo = new THREE.PlaneGeometry(MIRROR_W, MIRROR_H);
+const uvAttr = mirrorPlaneGeo.attributes.uv;
+for (let i = 0; i < uvAttr.count; i++) {
+uvAttr.setX(i, 1.0 - uvAttr.getX(i));
+}
+uvAttr.needsUpdate = true;
+const mirrorMat = new THREE.MeshBasicMaterial({ map: mirrorRT.texture });
+const mirrorSurface = new THREE.Mesh(mirrorPlaneGeo, mirrorMat);
+mirrorSurface.position.z = 0.02;
+mirrorGroup.add(mirrorSurface);
+const mirrorCamera = new THREE.PerspectiveCamera(65, MIRROR_W / MIRROR_H, 0.25, 200);
+// --- FUR COLOR CHANGING BOARD NEXT TO MIRROR ---
+const FUR_PALETTE = [
+{ name: 'FOREST GREEN',  hex: 0x2ecc71 },
+{ name: 'LAVA ORANGE',   hex: 0xff4500 },
+{ name: 'ICE BLUE',      hex: 0x00bfff },
+{ name: 'GOLD YELLOW',   hex: 0xf1c40f },
+{ name: 'ROYAL PURPLE',  hex: 0x9b59b6 },
+{ name: 'CRIMSON RED',   hex: 0xe74c3c },
+{ name: 'BUBBLEGUM PINK',hex: 0xff69b4 },
+{ name: 'SHADOW BLACK',  hex: 0x222222 }
+];
+let myColor = FUR_PALETTE[0].hex;
+const furMat = new THREE.MeshStandardMaterial({ map: furTex, color: myColor, roughness: 0.75 });
+const palmMat = new THREE.MeshStandardMaterial({ color: 0x2b2620, roughness: 0.85 });
+const furBoardGroup = new THREE.Group();
+// Positioned directly to the right of the mirror facing the player
+furBoardGroup.position.set(-2.45, 1.65, 3.85);
+furBoardGroup.rotation.y = 0.42;
+scene.add(furBoardGroup);
+const boardBack = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.05, 0.16), barkMat);
+boardBack.castShadow = true;
+boardBack.receiveShadow = true;
+furBoardGroup.add(boardBack);
+const boardInner = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.9, 0.04), woodMat);
+boardInner.position.z = 0.08;
+furBoardGroup.add(boardInner);
+// Header Label ("FUR COLOR")
+const signCanvas = document.createElement('canvas');
+signCanvas.width = 256; signCanvas.height = 64;
+const sCtx = signCanvas.getContext('2d');
+sCtx.fillStyle = '#1b2b1b';
+sCtx.fillRect(0, 0, 256, 64);
+sCtx.strokeStyle = '#7cfc7c';
+sCtx.lineWidth = 6;
+sCtx.strokeRect(3, 3, 250, 58);
+sCtx.fillStyle = '#ffffff';
+sCtx.font = 'bold 30px sans-serif';
+sCtx.textAlign = 'center';
+sCtx.fillText('FUR COLOR', 128, 43);
+const signTex = new THREE.CanvasTexture(signCanvas);
+const signMesh = new THREE.Mesh(
+new THREE.PlaneGeometry(0.88, 0.22),
+new THREE.MeshBasicMaterial({ map: signTex })
+);
+signMesh.position.set(0, 0.78, 0.105);
+furBoardGroup.add(signMesh);
+// Interactive Fur Color Buttons
+const furButtons = [];
+const buttonRings = [];
+FUR_PALETTE.forEach((preset, idx) => {
+const col = idx % 2;
+const row = Math.floor(idx / 2);
+const bx = col === 0 ? -0.24 : 0.24;
+const by = 0.44 - row * 0.36;
+// Active selection border ring
+const ringMesh = new THREE.Mesh(
+new THREE.BoxGeometry(0.38, 0.30, 0.03),
+new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+ringMesh.position.set(bx, by, 0.105);
+ringMesh.visible = (preset.hex === myColor);
+furBoardGroup.add(ringMesh);
+buttonRings.push({ ring: ringMesh, hex: preset.hex });
+// Pressable colored button cube
+const btnMat = new THREE.MeshStandardMaterial({
+color: preset.hex,
+roughness: 0.45,
+emissive: preset.hex,
+emissiveIntensity: 0.15
+});
+const btnMesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.12), btnMat);
+btnMesh.position.set(bx, by, 0.14);
+btnMesh.castShadow = true;
+btnMesh.userData = {
+isFurButton: true,
+hex: preset.hex,
+name: preset.name,
+baseZ: 0.14,
+pressTimer: 0
+};
+furBoardGroup.add(btnMesh);
+furButtons.push(btnMesh);
+});
+furBoardGroup.updateMatrixWorld(true);
+colliders.push({
+box: new THREE.Box3().setFromObject(boardBack),
+type: 'wood',
+mesh: boardBack
+});
+let furChangeCooldown = 0;
+function applyLocalFurColor(newHex, btnObj = null) {
+if (btnObj) {
+btnObj.userData.pressTimer = 0.18;
+}
+if (myColor === newHex && furChangeCooldown > 0) return;
+myColor = newHex;
+furMat.color.setHex(newHex);
+furChangeCooldown = 0.25;
+buttonRings.forEach((item) => {
+item.ring.visible = (item.hex === newHex);
+});
+playImpactSound(3.5, 'button');
+}
+// Giant Climbable Forest Trees & Treehouse Platforms
+function createTree(x, z, height = 16, radius = 1.4) {
+addStaticBox(radius * 2, height, radius * 2, x, height / 2, z, barkMat, 'wood');
+const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(radius * 4.2, 1), leafMat);
+canopy.position.set(x, height + 1.5, z);
+canopy.castShadow = true;
+scene.add(canopy);
+}
+createTree(-8, -6, 18, 1.5);
+createTree(9, -10, 20, 1.7);
+createTree(0, -22, 22, 2.0);
+createTree(-16, -20, 19, 1.5);
+createTree(16, -22, 19, 1.5);
+// Parkour Platforms, Stepping Rocks & Double-Wall Pinch Climb
+addStaticBox(6, 0.5, 6, -8, 4.5, -6, woodMat, 'wood');
+addStaticBox(6, 0.5, 6, 9, 6.5, -10, woodMat, 'wood');
+addStaticBox(8, 0.5, 8, 0, 9.5, -22, woodMat, 'wood');
+addStaticBox(3.5, 1.2, 3.5, -2, 0.6, 0, rockMat, 'rock');
+addStaticBox(3.5, 2.4, 3.5, 2.5, 1.2, -3.5, rockMat, 'rock');
+addStaticBox(4.0, 3.6, 4.0, -3.5, 1.8, -8, rockMat, 'rock');
+addStaticBox(0.8, 13, 6, 14, 6.5, 2, woodMat, 'wood');
+addStaticBox(0.8, 13, 6, 16.2, 6.5, 2, woodMat, 'wood');
+// --- GORILLA ARM & FULL-BODY MONKE AVATAR BUILDER ---
+function buildArticulatedGorillaArm(isLeft, customFurMat = furMat) {
+const armRoot = new THREE.Group();
+const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.42), customFurMat);
+upperArm.geometry.translate(0, 0, 0.21);
+upperArm.castShadow = true;
+armRoot.add(upperArm);
+const foreArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.44), customFurMat);
+foreArm.geometry.translate(0, 0, 0.22);
+foreArm.castShadow = true;
+armRoot.add(foreArm);
+const hand = new THREE.Group();
+const palm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.12, 0.20), palmMat);
+palm.castShadow = true;
+hand.add(palm);
+const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.09), palmMat);
+thumb.position.set(isLeft ? 0.09 : -0.09, -0.02, 0.02);
+hand.add(thumb);
+armRoot.add(hand);
+return { armRoot, upperArm, foreArm, hand };
+}
+const _vShoulder = new THREE.Vector3();
+const _vHand = new THREE.Vector3();
+const _vToHand = new THREE.Vector3();
+const _vElbowHint = new THREE.Vector3();
+const _vElbow = new THREE.Vector3();
+const _vMid = new THREE.Vector3();
+function updateArmIK(armObj, shoulderLocalPos, handLocalPos, handLocalQuat, isLeft) {
+const L1 = 0.42;
+const L2 = 0.44;
+_vShoulder.copy(shoulderLocalPos);
+_vHand.copy(handLocalPos);
+_vToHand.subVectors(_vHand, _vShoulder);
+let d = _vToHand.length();
+if (d < 0.05) {
+_vToHand.set(0, -1, 0);
+d = 0.05;
+}
+const maxReach = L1 + L2 - 0.01;
+const clampedD = Math.min(d, maxReach);
+const dir = _vToHand.clone().normalize();
+_vElbowHint.set(isLeft ? -0.85 : 0.85, 0.15, 0.45).normalize();
+const proj = _vElbowHint.dot(dir);
+_vElbowHint.addScaledVector(dir, -proj);
+if (_vElbowHint.lengthSq() < 0.001) _vElbowHint.set(0, 1, 0);
+_vElbowHint.normalize();
+const cosAlpha = THREE.MathUtils.clamp((L1 * L1 + clampedD * clampedD - L2 * L2) / (2 * L1 * clampedD), -1, 1);
+const a = L1 * cosAlpha;
+const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+_vMid.copy(_vShoulder).addScaledVector(dir, a);
+_vElbow.copy(_vMid).addScaledVector(_vElbowHint, h);
+armObj.upperArm.position.copy(_vShoulder);
+armObj.upperArm.lookAt(_vElbow);
+armObj.foreArm.position.copy(_vElbow);
+armObj.foreArm.lookAt(_vHand);
+armObj.hand.position.copy(_vHand);
+if (handLocalQuat) {
+armObj.hand.quaternion.copy(handLocalQuat);
+} else {
+armObj.hand.lookAt(_vHand.clone().add(dir));
+}
+}
+function createFullMonkeAvatar(colorHex, labelText, useTexturedFur = false) {
+const root = new THREE.Group();
+const bodyMat = useTexturedFur
+? furMat
+: new THREE.MeshStandardMaterial({ map: furTex, color: colorHex, roughness: 0.75 });
+const faceMat = new THREE.MeshStandardMaterial({ color: 0xd9b38c, roughness: 0.85 });
+const chestMat = new THREE.MeshStandardMaterial({ color: 0x3b6e3b, roughness: 0.85 });
+// Legless Gorilla Torso
+const torso = new THREE.Group();
+const chest = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.56, 0.34), bodyMat);
+chest.position.y = -0.36;
+chest.castShadow = true;
+torso.add(chest);
+const belly = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.40, 0.06), chestMat);
+belly.position.set(0, -0.36, -0.17);
+torso.add(belly);
+root.add(torso);
+// Gorilla Head + Snout + Brow + Eyes
+const head = new THREE.Group();
+const skull = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), bodyMat);
+skull.castShadow = true;
+head.add(skull);
+const brow = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.07, 0.08), bodyMat);
+brow.position.set(0, 0.08, -0.17);
+head.add(brow);
+const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.12), faceMat);
+snout.position.set(0, -0.05, -0.18);
+head.add(snout);
+const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.04), eyeMat);
+eyeL.position.set(-0.08, 0.04, -0.17);
+const eyeR = eyeL.clone();
+eyeR.position.x = 0.08;
+head.add(eyeL, eyeR);
+if (labelText) {
+const tagCanvas = document.createElement('canvas');
+tagCanvas.width = 256; tagCanvas.height = 64;
+const tCtx = tagCanvas.getContext('2d');
+tCtx.fillStyle = 'rgba(0,0,0,0.62)';
+tCtx.fillRect(0, 0, 256, 64);
+tCtx.fillStyle = '#ffffff';
+tCtx.font = 'bold 28px sans-serif';
+tCtx.textAlign = 'center';
+tCtx.fillText(labelText, 128, 42);
+const tagTex = new THREE.CanvasTexture(tagCanvas);
+const tagSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tagTex }));
+tagSprite.position.set(0, 0.38, 0);
+tagSprite.scale.set(0.9, 0.22, 1);
+head.add(tagSprite);
+}
+root.add(head);
+const leftArm = buildArticulatedGorillaArm(true, bodyMat);
+const rightArm = buildArticulatedGorillaArm(false, bodyMat);
+root.add(leftArm.armRoot);
+root.add(rightArm.armRoot);
+scene.add(root);
+return {
+root,
+head,
+torso,
+bodyMat,
+leftArm,
+rightArm,
+targetHeadPos: new THREE.Vector3(0, 1.4, 4),
+targetHeadQuat: new THREE.Quaternion(),
+targetLeftPos: new THREE.Vector3(-0.35, -0.45, -0.35),
+targetLeftQuat: new THREE.Quaternion(),
+targetRightPos: new THREE.Vector3(0.35, -0.45, -0.35),
+targetRightQuat: new THREE.Quaternion(),
+currLeftPos: new THREE.Vector3(-0.35, -0.45, -0.35),
+currRightPos: new THREE.Vector3(0.35, -0.45, -0.35)
+};
+}
+function buildFirstPersonHandMesh(isLeft) {
+const g = new THREE.Group();
+const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.65), furMat);
+forearm.position.set(0, 0, 0.32);
+forearm.castShadow = true;
+g.add(forearm);
+const hand = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.12, 0.20), palmMat);
+hand.castShadow = true;
+g.add(hand);
+const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.09), palmMat);
+thumb.position.set(isLeft ? 0.09 : -0.09, -0.02, 0.02);
+g.add(thumb);
+return g;
+}
+const leftHandMesh = buildFirstPersonHandMesh(true);
+const rightHandMesh = buildFirstPersonHandMesh(false);
+playerRig.add(leftHandMesh);
+playerRig.add(rightHandMesh);
+const localMirrorAvatar = createFullMonkeAvatar(myColor, null, true);
+localMirrorAvatar.root.visible = false;
+const xrCtrl0 = renderer.xr.getController(0);
+const xrCtrl1 = renderer.xr.getController(1);
+playerRig.add(xrCtrl0);
+playerRig.add(xrCtrl1);
+// --- MIRROR RENDER HELPER (V7) ---
+const _mirrorWorldPos = new THREE.Vector3();
+const _mirrorWorldQuat = new THREE.Quaternion();
+const _mirrorNormal = new THREE.Vector3();
+const _camToMirror = new THREE.Vector3();
+const _reflectedViewDir = new THREE.Vector3();
+const _virtualCamPos = new THREE.Vector3();
+const _lookTarget = new THREE.Vector3();
+function renderMirrorTexture(viewerWorldPos) {
+mirrorSurface.getWorldPosition(_mirrorWorldPos);
+mirrorSurface.getWorldQuaternion(_mirrorWorldQuat);
+_mirrorNormal.set(0, 0, 1).applyQuaternion(_mirrorWorldQuat).normalize();
+_camToMirror.subVectors(viewerWorldPos, _mirrorWorldPos);
+const distToPlane = _camToMirror.dot(_mirrorNormal);
+if (distToPlane <= 0.05) return;
+_virtualCamPos.copy(viewerWorldPos).addScaledVector(_mirrorNormal, -2 * distToPlane);
+mirrorCamera.position.copy(_virtualCamPos);
+_reflectedViewDir.subVectors(_mirrorWorldPos, _virtualCamPos).normalize();
+_lookTarget.copy(_virtualCamPos).add(_reflectedViewDir);
+mirrorCamera.up.set(0, 1, 0);
+mirrorCamera.lookAt(_lookTarget);
+mirrorCamera.near = Math.max(0.1, distToPlane * 0.7);
+mirrorCamera.updateProjectionMatrix();
+const prevXrEnabled = renderer.xr.enabled;
+const prevRenderTarget = renderer.getRenderTarget();
+renderer.xr.enabled = false;
+localMirrorAvatar.root.visible = true;
+leftHandMesh.visible = false;
+rightHandMesh.visible = false;
+renderer.setRenderTarget(mirrorRT);
+renderer.clear();
+renderer.render(scene, mirrorCamera);
+localMirrorAvatar.root.visible = false;
+leftHandMesh.visible = true;
+rightHandMesh.visible = true;
+renderer.setRenderTarget(prevRenderTarget);
+renderer.xr.enabled = prevXrEnabled;
+}
+// --- PEERJS WEBRTC P2P MULTIPLAYER ---
+const mpStatus = document.getElementById('mp-status');
+const roomInput = document.getElementById('room-input');
+const joinBtn = document.getElementById('join-btn');
+const botsBtn = document.getElementById('bots-btn');
+let peer = null;
+const connections = new Map();
+const remotePlayers = new Map();
+let currentRoom = 'FOREST1';
+function setupConnection(conn) {
+conn.on('open', () => {
+connections.set(conn.peer, conn);
+updateMpStatus();
+});
+conn.on('data', (data) => {
+if (!data || data.type !== 'state') return;
+let avatar = remotePlayers.get(conn.peer);
+if (!avatar) {
+avatar = createFullMonkeAvatar(data.color || 0x3498db, 'MONKE', false);
+remotePlayers.set(conn.peer, avatar);
+}
+// Sync live fur color changes from peers
+if (data.color !== undefined && avatar.bodyMat) {
+avatar.bodyMat.color.setHex(data.color);
+}
+avatar.targetHeadPos.set(data.hx, data.hy, data.hz);
+if (data.hq) avatar.targetHeadQuat.fromArray(data.hq);
+avatar.targetLeftPos.set(data.lx, data.ly, data.lz);
+if (data.lq) avatar.targetLeftQuat.fromArray(data.lq);
+avatar.targetRightPos.set(data.rx, data.ry, data.rz);
+if (data.rq) avatar.targetRightQuat.fromArray(data.rq);
+});
+const cleanup = () => {
+connections.delete(conn.peer);
+const av = remotePlayers.get(conn.peer);
+if (av) {
+scene.remove(av.root);
+remotePlayers.delete(conn.peer);
+}
+updateMpStatus();
+};
+conn.on('close', cleanup);
+conn.on('error', cleanup);
+}
+function updateMpStatus() {
+const count = connections.size + 1;
+mpStatus.textContent = Room ${currentRoom}: ${count} player(s) connected;
+}
+function connectToRoom(roomCode) {
+currentRoom = (roomCode || 'FOREST1').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'FOREST1';
+roomInput.value = currentRoom;
+if (peer) {
+peer.destroy();
+connections.clear();
+remotePlayers.forEach(av => scene.remove(av.root));
+remotePlayers.clear();
+}
+const hostId = monke-vr-room-${currentRoom}-host;
+mpStatus.textContent = Joining ${currentRoom}...;
+peer = new Peer(hostId);
+peer.on('open', () => {
+mpStatus.textContent = Hosting Room ${currentRoom} (1 player). Share code to join!;
+});
+peer.on('connection', (conn) => {
+setupConnection(conn);
+});
+peer.on('error', (err) => {
+if (err.type === 'unavailable-id') {
+peer.destroy();
+peer = new Peer();
+peer.on('open', () => {
+const conn = peer.connect(hostId, { reliable: false });
+setupConnection(conn);
+});
+} else {
+mpStatus.textContent = Room ${currentRoom} (Offline / Local Play);
+}
+});
+}
+joinBtn.addEventListener('click', () => connectToRoom(roomInput.value));
+connectToRoom('FOREST1');
+// --- AI FOREST MONKE BOTS ---
+let botsEnabled = true;
+const bots = [
+{ avatar: createFullMonkeAvatar(0x3498db, 'BLUE MONKE', false), phase: 0, radius: 6.5, cx: -1.5, cz: -4, speed: 1.35 },
+{ avatar: createFullMonkeAvatar(0xf39c12, 'GOLD MONKE', false), phase: 2.1, radius: 7.5, cx: 4, cz: -8, speed: 1.6 }
+];
+botsBtn.addEventListener('click', () => {
+botsEnabled = !botsEnabled;
+botsBtn.textContent = BOTS: ${botsEnabled ? 'ON' : 'OFF'};
+bots.forEach(b => b.avatar.root.visible = botsEnabled);
+});
+// --- DESKTOP KEYBOARD & MOUSE + TOUCH JOYSTICK CONTROLS ---
+const joyState = {
+left: { x: 0, y: 0, active: false },
+right: { x: 0, y: 0, active: false }
+};
+function bindJoystick(zoneId, knobId, side) {
+const zone = document.getElementById(zoneId);
+const knob = document.getElementById(knobId);
+const maxR = 42;
+const updateStick = (clientX, clientY) => {
+const rect = zone.getBoundingClientRect();
+const cx = rect.left + rect.width / 2;
+const cy = rect.top + rect.height / 2;
+let dx = clientX - cx;
+let dy = clientY - cy;
+const dist = Math.hypot(dx, dy);
+if (dist > maxR) {
+dx = (dx / dist) * maxR;
+dy = (dy / dist) * maxR;
+}
+knob.style.transform = translate(${dx}px, ${dy}px);
+joyState[side].x = dx / maxR;
+joyState[side].y = dy / maxR;
+};
+zone.addEventListener('pointerdown', (e) => {
+e.stopPropagation();
+zone.setPointerCapture(e.pointerId);
+joyState[side].active = true;
+updateStick(e.clientX, e.clientY);
+});
+zone.addEventListener('pointermove', (e) => {
+if (!joyState[side].active) return;
+updateStick(e.clientX, e.clientY);
+});
+const resetStick = () => {
+joyState[side].active = false;
+joyState[side].x = 0;
+joyState[side].y = 0;
+knob.style.transform = translate(0px, 0px);
+};
+zone.addEventListener('pointerup', resetStick);
+zone.addEventListener('pointercancel', resetStick);
+}
+bindJoystick('joy-left', 'knob-left', 'left');
+bindJoystick('joy-right', 'knob-right', 'right');
+// Keyboard state (WASD / Arrows move, Space jump, Q/E arm slap, R reset)
+const keys = {};
+let leftSlapTimer = 0;
+let rightSlapTimer = 0;
+let isGrounded2D = false;
+window.addEventListener('keydown', (e) => {
+if (document.activeElement === roomInput) return;
+keys[e.code] = true;
+if (e.code === 'KeyQ') leftSlapTimer = 0.22;
+if (e.code === 'KeyE') rightSlapTimer = 0.22;
+if (e.code === 'KeyR') {
+playerRig.position.set(0, 1.45, 8);
+playerVel.set(0, 0, 0);
+}
+if (e.code === 'Space' && !renderer.xr.isPresenting && isGrounded2D) {
+playerVel.y = 8.4;
+isGrounded2D = false;
+leftSlapTimer = 0.18;
+rightSlapTimer = 0.18;
+playImpactSound(4.0, 'grass');
+}
+});
+window.addEventListener('keyup', (e) => {
+keys[e.code] = false;
+});
+// Mouse Pointer Lock + Click-Drag Fallback + Fur Button Raycast Click
+const centerRaycaster = new THREE.Raycaster();
+let yaw = 0, pitch = 0, isLooking = false, prevX = 0, prevY = 0;
+renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', (e) => {
+if (renderer.xr.isPresenting) return;
+isLooking = true;
+prevX = e.clientX;
+prevY = e.clientY;
+// Request Pointer Lock on desktop click for smooth FPS mouse look
+if (e.pointerType === 'mouse' && document.pointerLockElement !== renderer.domElement) {
+renderer.domElement.requestPointerLock?.();
+}
+// Left click slaps Left Arm; Right click slaps Right Arm
+if (e.button === 0) leftSlapTimer = 0.22;
+if (e.button === 2) rightSlapTimer = 0.22;
+// Check desktop crosshair click on Fur Color Buttons
+centerRaycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+const hits = centerRaycaster.intersectObjects(furButtons, false);
+if (hits.length > 0 && hits[0].distance <= 3.5) {
+applyLocalFurColor(hits[0].object.userData.hex, hits[0].object);
+}
+});
+window.addEventListener('pointermove', (e) => {
+if (renderer.xr.isPresenting) return;
+if (document.pointerLockElement === renderer.domElement) {
+yaw -= e.movementX * 0.0028;
+pitch = Math.max(-1.35, Math.min(1.35, pitch - e.movementY * 0.0028));
+} else if (isLooking) {
+yaw -= (e.clientX - prevX) * 0.0045;
+pitch = Math.max(-1.35, Math.min(1.35, pitch - (e.clientY - prevY) * 0.0045));
+prevX = e.clientX;
+prevY = e.clientY;
+}
+});
+window.addEventListener('pointerup', () => { isLooking = false; });
+// --- WEBXR BUTTON & THUMBSTICK SNAP TURN ---
+const vrBtn = document.getElementById('vr-btn');
+const vrStatus = document.getElementById('vr-status');
+async function initWebXR() {
+if (!('xr' in navigator)) {
+vrStatus.textContent = 'WebXR not detected. Using Keyboard/Mouse & Joysticks.';
+vrBtn.disabled = true;
+return;
+}
+try {
+const supported = await navigator.xr.isSessionSupported('immersive-vr');
+if (supported) {
+vrStatus.textContent = 'VR Ready! Click ENTER VR.';
+vrBtn.addEventListener('click', async () => {
+try {
+if (document.pointerLockElement) document.exitPointerLock?.();
+const session = await navigator.xr.requestSession('immersive-vr', {
+optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+});
+renderer.xr.setSession(session);
+document.getElementById('joy-left').style.display = 'none';
+document.getElementById('joy-right').style.display = 'none';
+document.getElementById('crosshair').style.display = 'none';
+session.addEventListener('end', () => {
+document.getElementById('joy-left').style.display = 'block';
+document.getElementById('joy-right').style.display = 'block';
+document.getElementById('crosshair').style.display = 'block';
+});
+} catch (err) {
+vrStatus.textContent = 'VR Error: ' + err.message;
+}
+});
+} else {
+vrStatus.textContent = 'No VR headset connected. Use Keyboard/Mouse & Joysticks.';
+vrBtn.disabled = true;
+}
+} catch (e) {
+vrStatus.textContent = 'Host over HTTPS to unlock VR headset.';
+vrBtn.disabled = true;
+}
+}
+initWebXR();
+let snapCooldown = 0;
+function handleVRSnapTurn(dt) {
+if (snapCooldown > 0) {
+snapCooldown -= dt;
+return;
+}
+const session = renderer.xr.getSession();
+if (!session) return;
+for (const source of session.inputSources) {
+if (source.gamepad && source.gamepad.axes.length >= 4) {
+const thumbX = source.gamepad.axes[2];
+if (Math.abs(thumbX) > 0.7) {
+const angle = thumbX > 0 ? -Math.PI / 4 : Math.PI / 4;
+playerRig.rotateY(angle);
+snapCooldown = 0.28;
+break;
+}
+}
+}
+}
+// --- AUTHENTIC GORILLA TAG LOCOMOTION PHYSICS ---
+const playerVel = new THREE.Vector3();
+const playerRadius = 0.34;
+const playerHeight = 1.45;
+const VR_HEAD_TO_GROUND = 0.62;
+const VR_ARM_REACH_SCALE = 1.45;
+const HAND_RADIUS = 0.11;
+const GRAVITY = -19.8;
+const MIN_SWING_SPEED = 0.55;
+const PUSH_GAIN = 1.75;
+const MAX_LAUNCH_SPEED = 15.5;
+const prevLeftLocal = new THREE.Vector3();
+const prevRightLocal = new THREE.Vector3();
+let firstFrame = true;
+let soundCooldown = 0;
+const handSphere = new THREE.Sphere(new THREE.Vector3(), HAND_RADIUS);
+const closestPt = new THREE.Vector3();
+function solveGorillaHand(handMesh, prevLocalPos, dt) {
+const currLocalPos = handMesh.position.clone();
+if (firstFrame) {
+prevLocalPos.copy(currLocalPos);
+}
+const rawLocalVel = currLocalPos.clone().sub(prevLocalPos).divideScalar(dt);
+prevLocalPos.copy(currLocalPos);
+const worldHandVel = rawLocalVel.applyQuaternion(playerRig.quaternion);
+const currWorldPos = new THREE.Vector3();
+handMesh.getWorldPosition(currWorldPos);
+handSphere.center.copy(currWorldPos);
+let touching = false;
+for (let i = 0; i < colliders.length; i++) {
+const col = colliders[i];
+if (col.box.intersectsSphere(handSphere)) {
+touching = true;
+col.box.clampPoint(currWorldPos, closestPt);
+const normal = currWorldPos.clone().sub(closestPt);
+const dist = normal.length();
+if (dist > 0.0001) {
+normal.normalize();
+} else {
+normal.set(0, 1, 0);
+}
+const penetration = HAND_RADIUS - dist;
+if (penetration > 0) {
+playerRig.position.addScaledVector(normal, penetration);
+currWorldPos.addScaledVector(normal, penetration);
+handSphere.center.copy(currWorldPos);
+}
+const normalSpeed = -worldHandVel.dot(normal);
+const swingSpeed = worldHandVel.length();
+if (swingSpeed > MIN_SWING_SPEED && normalSpeed > 0.15) {
+const launch = worldHandVel.clone().negate().multiplyScalar(PUSH_GAIN);
+launch.addScaledVector(normal, Math.min(2.8, normalSpeed * 0.45));
+if (launch.length() > MAX_LAUNCH_SPEED) {
+launch.setLength(MAX_LAUNCH_SPEED);
+}
+playerVel.copy(launch);
+if (soundCooldown <= 0) {
+playImpactSound(swingSpeed, col.type);
+soundCooldown = 0.11;
+}
+} else {
+if (playerVel.y < 0) playerVel.y *= 0.15;
+playerVel.x *= 0.72;
+playerVel.z *= 0.72;
+}
+}
+}
+return touching;
+}
+// Check physical hand slaps on Fur Color Buttons (VR controllers & Desktop arm slaps)
+const _btnBox = new THREE.Box3();
+const _lHandSphere = new THREE.Sphere(new THREE.Vector3(), HAND_RADIUS * 1.15);
+const _rHandSphere = new THREE.Sphere(new THREE.Vector3(), HAND_RADIUS * 1.15);
+function updateFurButtons(dt, leftWorldPos, rightWorldPos) {
+if (furChangeCooldown > 0) furChangeCooldown -= dt;
+_lHandSphere.center.copy(leftWorldPos);
+_rHandSphere.center.copy(rightWorldPos);
+for (let i = 0; i < furButtons.length; i++) {
+const btn = furButtons[i];
+_btnBox.setFromObject(btn);
+const hit = _btnBox.intersectsSphere(_lHandSphere) || _btnBox.intersectsSphere(_rHandSphere);
+if (hit) {
+applyLocalFurColor(btn.userData.hex, btn);
+}
+if (btn.userData.pressTimer > 0) {
+btn.userData.pressTimer -= dt;
+btn.position.z = btn.userData.baseZ - 0.035;
+} else {
+btn.position.z = THREE.MathUtils.lerp(btn.position.z, btn.userData.baseZ, 0.25);
+}
+}
+}
+function resolveBodyCollisions(anyHandTouching) {
+const isVR = renderer.xr.isPresenting;
+const headWorldY = isVR ? (playerRig.position.y + camera.position.y) : playerRig.position.y;
+const bodyH = isVR ? VR_HEAD_TO_GROUND : playerHeight;
+const feetY = headWorldY - bodyH;
+isGrounded2D = false;
+const playerBox = new THREE.Box3(
+new THREE.Vector3(playerRig.position.x - playerRadius, feetY, playerRig.position.z - playerRadius),
+new THREE.Vector3(playerRig.position.x + playerRadius, headWorldY + 0.12, playerRig.position.z + playerRadius)
+);
+for (let i = 0; i < colliders.length; i++) {
+const box = colliders[i].box;
+if (playerBox.intersectsBox(box)) {
+const overlapX1 = playerBox.max.x - box.min.x;
+const overlapX2 = box.max.x - playerBox.min.x;
+const overlapY1 = playerBox.max.y - box.min.y;
+const overlapY2 = box.max.y - playerBox.min.y;
+const overlapZ1 = playerBox.max.z - box.min.z;
+const overlapZ2 = box.max.z - playerBox.min.z;
+const minOverlapX = Math.min(overlapX1, overlapX2);
+const minOverlapY = Math.min(overlapY1, overlapY2);
+const minOverlapZ = Math.min(overlapZ1, overlapZ2);
+if (minOverlapY <= minOverlapX && minOverlapY <= minOverlapZ) {
+if (overlapY2 < overlapY1) {
+playerRig.position.y += overlapY2;
+if (playerVel.y < 0) playerVel.y = 0;
+isGrounded2D = true;
+if (!anyHandTouching) {
+playerVel.x *= 0.91;
+playerVel.z *= 0.91;
+}
+} else {
+playerRig.position.y -= overlapY1;
+if (playerVel.y > 0) playerVel.y = 0;
+}
+} else if (minOverlapX <= minOverlapZ) {
+playerRig.position.x += overlapX2 < overlapX1 ? overlapX2 : -overlapX1;
+playerVel.x = 0;
+} else {
+playerRig.position.z += overlapZ2 < overlapZ1 ? overlapZ2 : -overlapZ1;
+playerVel.z = 0;
+}
+const updatedHeadY = isVR ? (playerRig.position.y + camera.position.y) : playerRig.position.y;
+const updatedFeetY = updatedHeadY - bodyH;
+playerBox.min.set(playerRig.position.x - playerRadius, updatedFeetY, playerRig.position.z - playerRadius);
+playerBox.max.set(playerRig.position.x + playerRadius, updatedHeadY + 0.12, playerRig.position.z + playerRadius);
+}
+}
+}
+// Helper to update any Full Monke Avatar's torso yaw & two-bone IK arms from world Head + Hand poses
+const _invBodyQuat = new THREE.Quaternion();
+const _headEuler = new THREE.Euler();
+const _bodyQuat = new THREE.Quaternion();
+const _localHeadQuat = new THREE.Quaternion();
+const _lHandRel = new THREE.Vector3();
+const _rHandRel = new THREE.Vector3();
+const _lHandLocalQuat = new THREE.Quaternion();
+const _rHandLocalQuat = new THREE.Quaternion();
+function poseFullMonkeAvatar(av, headWorldPos, headWorldQuat, leftWorldPos, leftWorldQuat, rightWorldPos, rightWorldQuat) {
+av.root.position.copy(headWorldPos);
+_headEuler.setFromQuaternion(headWorldQuat, 'YXZ');
+_bodyQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), _headEuler.y);
+av.root.quaternion.copy(_bodyQuat);
+_invBodyQuat.copy(_bodyQuat).invert();
+_localHeadQuat.copy(_invBodyQuat).multiply(headWorldQuat);
+av.head.quaternion.copy(_localHeadQuat);
+_lHandRel.subVectors(leftWorldPos, headWorldPos).applyQuaternion(_invBodyQuat);
+_rHandRel.subVectors(rightWorldPos, headWorldPos).applyQuaternion(_invBodyQuat);
+if (leftWorldQuat) _lHandLocalQuat.copy(_invBodyQuat).multiply(leftWorldQuat);
+if (rightWorldQuat) _rHandLocalQuat.copy(_invBodyQuat).multiply(rightWorldQuat);
+updateArmIK(av.leftArm, new THREE.Vector3(-0.27, -0.22, 0.02), _lHandRel, leftWorldQuat ? _lHandLocalQuat : null, true);
+updateArmIK(av.rightArm, new THREE.Vector3(0.27, -0.22, 0.02), _rHandRel, rightWorldQuat ? _rHandLocalQuat : null, false);
+}
+// --- MAIN ANIMATION & NETWORK SYNC LOOP ---
+const clock = new THREE.Clock();
+let netTimer = 0;
+let totalTime = 0;
+const myHeadWorld = new THREE.Vector3();
+const myHeadQuat = new THREE.Quaternion();
+const myLeftWorld = new THREE.Vector3();
+const myLeftQuat = new THREE.Quaternion();
+const myRightWorld = new THREE.Vector3();
+const myRightQuat = new THREE.Quaternion();
+renderer.setAnimationLoop(() => {
+const dt = Math.min(clock.getDelta(), 0.05);
+totalTime += dt;
+if (soundCooldown > 0) soundCooldown -= dt;
+if (leftSlapTimer > 0) leftSlapTimer -= dt;
+if (rightSlapTimer > 0) rightSlapTimer -= dt;
+if (renderer.xr.isPresenting) {
+handleVRSnapTurn(dt);
+const headPos = camera.position;
+leftHandMesh.position.copy(headPos).addScaledVector(
+xrCtrl0.position.clone().sub(headPos),
+VR_ARM_REACH_SCALE
+);
+leftHandMesh.quaternion.copy(xrCtrl0.quaternion);
+rightHandMesh.position.copy(headPos).addScaledVector(
+xrCtrl1.position.clone().sub(headPos),
+VR_ARM_REACH_SCALE
+);
+rightHandMesh.quaternion.copy(xrCtrl1.quaternion);
+} else {
+camera.rotation.order = 'YXZ';
+camera.rotation.y = yaw;
+camera.rotation.x = pitch;
+const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+// Keyboard WASD / Arrow movement
+let moveForward = 0;
+let moveStrafe = 0;
+if (keys['KeyW'] || keys['ArrowUp']) moveForward += 1;
+if (keys['KeyS'] || keys['ArrowDown']) moveForward -= 1;
+if (keys['KeyD'] || keys['ArrowRight']) moveStrafe += 1;
+if (keys['KeyA'] || keys['ArrowLeft']) moveStrafe -= 1;
+const isMovingKeys = moveForward !== 0 || moveStrafe !== 0;
+if (isMovingKeys) {
+const moveDir = new THREE.Vector3()
+.addScaledVector(forward, moveForward)
+.addScaledVector(right, moveStrafe)
+.normalize();
+const walkSpeed = (keys['ShiftLeft'] || keys['ShiftRight']) ? 8.8 : 6.2;
+playerVel.x = THREE.MathUtils.lerp(playerVel.x, moveDir.x * walkSpeed, 0.25);
+playerVel.z = THREE.MathUtils.lerp(playerVel.z, moveDir.z * walkSpeed, 0.25);
+}
+// Combine touch joysticks + keyboard arm-running swing + mouse/Q/E slap animations
+const kbCycleL = isMovingKeys ? Math.sin(totalTime * 11) : 0;
+const kbCycleR = isMovingKeys ? Math.sin(totalTime * 11 + Math.PI) : 0;
+const effLeftY = joyState.left.active
+? joyState.left.y
+: (leftSlapTimer > 0 ? 1.0 : kbCycleL * 0.65);
+const effRightY = joyState.right.active
+? joyState.right.y
+: (rightSlapTimer > 0 ? 1.0 : kbCycleR * 0.65);
+const update2DArm = (mesh, stickX, stickY, sideSign) => {
+const reachForward = 0.65 - stickY * 0.45;
+const reachY = -0.55 - stickY * 0.95;
+const reachSide = sideSign * 0.42 + stickX * 0.45;
+const localOffset = new THREE.Vector3()
+.addScaledVector(forward, reachForward)
+.addScaledVector(right, reachSide)
+.add(new THREE.Vector3(0, reachY, 0));
+mesh.position.copy(localOffset);
+mesh.lookAt(playerRig.position.clone().add(localOffset).add(forward));
+};
+update2DArm(leftHandMesh, joyState.left.x, effLeftY, -1);
+update2DArm(rightHandMesh, joyState.right.x, effRightY, 1);
+}
+// Integrate gravity & velocity
+playerVel.y += GRAVITY * dt;
+playerRig.position.addScaledVector(playerVel, dt);
+// Solve Gorilla Tag hand pushes & surface contact
+const leftTouch = solveGorillaHand(leftHandMesh, prevLeftLocal, dt);
+const rightTouch = solveGorillaHand(rightHandMesh, prevRightLocal, dt);
+firstFrame = false;
+resolveBodyCollisions(leftTouch || rightTouch);
+// Re-clamp hands above floor/walls so hands never visually sink
+solveGorillaHand(leftHandMesh, prevLeftLocal, 1);
+solveGorillaHand(rightHandMesh, prevRightLocal, 1);
+// Capture our exact world Head + Left/Right Hand transforms
+camera.getWorldPosition(myHeadWorld);
+camera.getWorldQuaternion(myHeadQuat);
+leftHandMesh.getWorldPosition(myLeftWorld);
+leftHandMesh.getWorldQuaternion(myLeftQuat);
+rightHandMesh.getWorldPosition(myRightWorld);
+rightHandMesh.getWorldQuaternion(myRightQuat);
+// Update Fur Color Changing Buttons (VR hand slaps & desktop arm slaps)
+updateFurButtons(dt, myLeftWorld, myRightWorld);
+// Pose Local Player's Full-Body Avatar (stays hidden in main pass, rendered only in Mirror pass)
+poseFullMonkeAvatar(
+localMirrorAvatar,
+myHeadWorld, myHeadQuat,
+myLeftWorld, myLeftQuat,
+myRightWorld, myRightQuat
+);
+// Update AI Gorilla Bots
+if (botsEnabled) {
+bots.forEach((b) => {
+const t = totalTime * b.speed + b.phase;
+const bx = b.cx + Math.cos(t) * b.radius;
+const bz = b.cz + Math.sin(t) * b.radius;
+const bounceY = 0.72 + Math.abs(Math.sin(t * 3.5)) * 0.58;
+const nextX = b.cx + Math.cos(t + 0.05) * b.radius;
+const nextZ = b.cz + Math.sin(t + 0.05) * b.radius;
+const heading = Math.atan2(bx - nextX, bz - nextZ);
+const botHeadPos = new THREE.Vector3(bx, bounceY, bz);
+const botHeadQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+const cycleL = t * 7;
+const cycleR = t * 7 + Math.PI;
+const lLocal = new THREE.Vector3(-0.34, Math.max(-bounceY + 0.11, -0.52 + Math.sin(cycleL) * 0.25), -0.35 - Math.cos(cycleL) * 0.35);
+const rLocal = new THREE.Vector3(0.34, Math.max(-bounceY + 0.11, -0.52 + Math.sin(cycleR) * 0.25), -0.35 - Math.cos(cycleR) * 0.35);
+const lWorld = lLocal.applyQuaternion(botHeadQuat).add(botHeadPos);
+const rWorld = rLocal.applyQuaternion(botHeadQuat).add(botHeadPos);
+poseFullMonkeAvatar(b.avatar, botHeadPos, botHeadQuat, lWorld, null, rWorld, null);
+});
+}
+// Smoothly interpolate real multiplayer peers
+remotePlayers.forEach((av) => {
+av.root.position.lerp(av.targetHeadPos, 0.35);
+av.currLeftPos.lerp(av.targetLeftPos, 0.4);
+av.currRightPos.lerp(av.targetRightPos, 0.4);
+poseFullMonkeAvatar(
+av,
+av.root.position,
+av.targetHeadQuat,
+av.currLeftPos,
+av.targetLeftQuat,
+av.currRightPos,
+av.targetRightQuat
+);
+});
+// Broadcast full 6DOF Head + Hand positions & rotations to peers (~30 Hz)
+netTimer += dt;
+if (netTimer >= 0.033 && connections.size > 0) {
+netTimer = 0;
+const packet = {
+type: 'state',
+color: myColor,
+hx: myHeadWorld.x,
+hy: myHeadWorld.y,
+hz: myHeadWorld.z,
+hq: myHeadQuat.toArray(),
+lx: myLeftWorld.x,
+ly: myLeftWorld.y,
+lz: myLeftWorld.z,
+lq: myLeftQuat.toArray(),
+rx: myRightWorld.x,
+ry: myRightWorld.y,
+rz: myRightWorld.z,
+rq: myRightQuat.toArray()
+};
+connections.forEach((conn) => {
+if (conn.open) conn.send(packet);
+});
+}
+// 1. Render mirror texture first (with localMirrorAvatar visible and XR temporarily bypassed)
+renderMirrorTexture(myHeadWorld);
+// 2. Render main player stereo VR / 2D view (with localMirrorAvatar strictly visible = false)
+localMirrorAvatar.root.visible = false;
+renderer.render(scene, camera);
+});
+window.addEventListener('resize', () => {
+camera.aspect = window.innerWidth / window.innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
